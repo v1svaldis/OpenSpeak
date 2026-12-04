@@ -55,8 +55,8 @@ android {
         applicationId = "com.v1svaldis.openspeak"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.2"
         ndk {
             // Real phones are arm64; x86_64 is for the emulator. -PrustAbis=arm64-v8a builds one.
             abiFilters += rustAbis

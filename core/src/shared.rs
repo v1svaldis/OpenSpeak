@@ -80,3 +80,29 @@ impl AudioShared {
         self.set_level_db(-90.0);
     }
 }
+
+/// Boost quiet speech on the loudspeaker and compress peaks before they clip.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn speaker_sample(sample: f32) -> f32 {
+    let boosted = sample * 2.0;
+    let magnitude = boosted.abs();
+    const KNEE: f32 = 0.75;
+    const HEADROOM: f32 = 1.0 - KNEE;
+    if magnitude <= KNEE {
+        boosted
+    } else {
+        let excess = magnitude - KNEE;
+        boosted.signum() * (KNEE + HEADROOM * (excess / (excess + HEADROOM)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn loudspeaker_boost_preserves_silence_and_limits_peaks() {
+    assert_eq!(speaker_sample(0.0), 0.0);
+    assert_eq!(speaker_sample(0.125), 0.25);
+    assert_eq!(speaker_sample(-0.125), -0.25);
+    assert!(speaker_sample(0.5) > 0.75);
+    assert!(speaker_sample(4.0) < 1.0);
+    assert!(speaker_sample(-4.0) > -1.0);
+}

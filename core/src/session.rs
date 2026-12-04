@@ -50,6 +50,7 @@ pub enum Cmd {
     /// set, a failure is shown to the user as "<prefix>: <server message>".
     Raw { name: String, args: Vec<(String, String)>, error_prefix: Option<String> },
     JoinChannel { id: u64, password: String },
+    SetAudioOutput { device_id: i32, speakerphone: bool },
 }
 
 /// The native core: owns the tokio runtime and the connection task.
@@ -168,6 +169,8 @@ async fn serve(
         return Err(Failure::Text("Не указан адрес сервера".into()));
     }
     let mut opts = Connection::build(address)
+        // Android's OS resolver works without a separate JNI context for DNS discovery.
+        .direct_dns()
         .name(if p.nickname.trim().is_empty() { "Android".to_string() } else { p.nickname.trim().to_string() })
         // A signed official build; TeamSpeak 6 servers verify the signature.
         .version(Version::Android_3_6_0)
@@ -206,7 +209,10 @@ async fn serve(
     *shared.frames.lock().unwrap() = Some(frame_tx);
 
     let mut connected = false;
+    // Wait for Android to select the communication device before opening AAudio.
+    let mut audio_output = None;
     let mut audio_io = None;
+    let mut audio_recovery = true;
     let mut voice_packet_id: u16 = 0;
     let mut pending: Vec<(MessageHandle, String)> = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_millis(125));
@@ -232,6 +238,16 @@ async fn serve(
                     let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
                 }
                 return Ok(());
+            }
+            Wake::Cmd(Some(Cmd::SetAudioOutput { device_id, speakerphone })) => {
+                if audio_output != Some((device_id, speakerphone)) || audio_io.is_none() {
+                    audio_output = Some((device_id, speakerphone));
+                    audio_recovery = true;
+                    if connected {
+                        let _ = audio_io.take();
+                        audio_io = start_audio(shared, sink, device_id, speakerphone);
+                    }
+                }
             }
             Wake::Cmd(Some(Cmd::Raw { name, args, error_prefix })) => {
                 let mut cmd = OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, &name);
@@ -279,6 +295,14 @@ async fn serve(
                 if !connected {
                     continue;
                 }
+                // A route change or unplug can disconnect an AAudio stream. Reopen off the audio callback thread.
+                if audio_recovery && audio_io.as_ref().is_some_and(audio_disconnected) {
+                    audio_recovery = false;
+                    let _ = audio_io.take();
+                    if let Some((device_id, speakerphone)) = audio_output {
+                        audio_io = start_audio(shared, sink, device_id, speakerphone);
+                    }
+                }
                 shared.can_send.store(con.can_send_audio(), Ordering::Relaxed);
                 let talking: Vec<u16> = shared.talking.lock().map(|t| t.clone()).unwrap_or_default();
                 let stats = json!({
@@ -310,9 +334,9 @@ async fn serve(
                         if let Some(id) = con.get_options().get_identity() {
                             emit_identity(sink, id);
                         }
-                        match start_audio(shared) {
-                            Ok(io) => audio_io = Some(io),
-                            Err(e) => emit(sink, json!({"t": "notice", "text": format!("Звук недоступен: {e}")})),
+                        if let Some((device_id, speakerphone)) = audio_output {
+                            audio_recovery = true;
+                            audio_io = start_audio(shared, sink, device_id, speakerphone);
                         }
                     }
                 }
@@ -360,15 +384,28 @@ async fn serve(
                 _ => {}
             },
         }
-        let _ = &audio_io;
     }
 }
 
 #[cfg(target_os = "android")]
-fn start_audio(shared: &Arc<AudioShared>) -> anyhow::Result<crate::audio::AudioIo> { crate::audio::AudioIo::start(shared.clone()) }
+fn start_audio(shared: &Arc<AudioShared>, sink: &EventSink, device_id: i32, speakerphone: bool) -> Option<crate::audio::AudioIo> {
+    match crate::audio::AudioIo::start(shared.clone(), device_id, speakerphone) {
+        Ok(io) => Some(io),
+        Err(e) => {
+            emit(sink, json!({"t": "notice", "text": format!("Звук недоступен: {e}")}));
+            None
+        }
+    }
+}
 
 #[cfg(not(target_os = "android"))]
-fn start_audio(_shared: &Arc<AudioShared>) -> anyhow::Result<()> { Ok(()) }
+fn start_audio(_shared: &Arc<AudioShared>, _sink: &EventSink, _device_id: i32, _speakerphone: bool) -> Option<()> { Some(()) }
+
+#[cfg(target_os = "android")]
+fn audio_disconnected(io: &crate::audio::AudioIo) -> bool { io.is_disconnected() }
+
+#[cfg(not(target_os = "android"))]
+fn audio_disconnected(_io: &()) -> bool { false }
 
 fn emit_identity(sink: &EventSink, id: &Identity) {
     let value = format!("{}V{}", id.counter(), id.key().to_ts_obfuscated());
@@ -485,5 +522,22 @@ fn describe(e: &tsclientlib::Error) -> String {
             info!(%text, "connection failed");
             text
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::TryStreamExt;
+    use std::net::SocketAddr;
+    use tsclientlib::resolver::resolve_direct;
+
+    #[tokio::test]
+    async fn direct_dns_uses_the_default_or_explicit_udp_port() {
+        for (host, port) in [("localhost", 9987), ("localhost:10010", 10010), ("[::1]:10010", 10010)] {
+            let addresses: Vec<SocketAddr> = resolve_direct(host).try_collect().await.unwrap();
+            assert!(!addresses.is_empty());
+            assert!(addresses.iter().all(|addr| addr.ip().is_loopback() && addr.port() == port));
+        }
+        assert!(resolve_direct("localhost:70000").try_collect::<Vec<_>>().await.is_err());
     }
 }

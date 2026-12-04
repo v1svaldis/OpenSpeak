@@ -26,6 +26,9 @@ object NativeCore {
 
     @JvmStatic external fun nativeJoinChannel(id: Long, password: String?)
 
+    /** Android audio device ID, or zero for system routing. */
+    @JvmStatic external fun nativeSetAudioOutput(deviceId: Int, speakerphone: Boolean)
+
     /** `{"mode": "ptt"|"vad"|"on", "vadThresholdDb": -40, "gain": 1.0}` */
     @JvmStatic external fun nativeAudioSettings(json: String)
 

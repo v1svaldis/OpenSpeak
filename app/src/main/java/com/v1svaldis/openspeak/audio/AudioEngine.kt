@@ -66,14 +66,22 @@ class AudioEngine(context: Context) {
         _talking.value = emptySet()
         transmitting.value = false
         inputLevelDb.value = -90f
-        if (Build.VERSION.SDK_INT >= 31) audioManager.clearCommunicationDevice()
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
+        if (Build.VERSION.SDK_INT >= 31) {
+            audioManager.clearCommunicationDevice()
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        }
         audioManager.mode = AudioManager.MODE_NORMAL
     }
 
     /** Speaker on, or the best private output: Bluetooth / wired headset, then the earpiece. */
     fun setSpeakerphone(on: Boolean) {
+        val speaker = if (on) {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        } else null
+        var outputId = speaker?.id ?: 0
         if (Build.VERSION.SDK_INT >= 31) {
             val devices = audioManager.availableCommunicationDevices
             val preferred = if (on) {
@@ -86,10 +94,16 @@ class AudioEngine(context: Context) {
                 )
             }
             val device = preferred.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
-            if (device != null) audioManager.setCommunicationDevice(device) else audioManager.clearCommunicationDevice()
+            if (device != null && audioManager.setCommunicationDevice(device)) {
+                outputId = device.id
+            } else {
+                audioManager.clearCommunicationDevice()
+            }
         } else {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = on
         }
+        // AAudio can keep its original route after a communication-device change.
+        NativeCore.nativeSetAudioOutput(outputId, on)
     }
 }

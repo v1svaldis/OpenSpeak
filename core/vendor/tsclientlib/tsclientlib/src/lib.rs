@@ -378,6 +378,7 @@ impl Connection {
 	pub fn build<A: Into<ServerAddress>>(address: A) -> ConnectOptions {
 		ConnectOptions {
 			address: address.into(),
+			direct_dns: false,
 			local_address: None,
 			identity: None,
 			server: None,
@@ -455,7 +456,13 @@ impl Connection {
 
 		let resolved = match &options.address {
 			ServerAddress::SocketAddr(a) => stream::once(future::ok(*a)).left_stream(),
-			ServerAddress::Other(s) => resolver::resolve(s.into()).right_stream(),
+			ServerAddress::Other(s) => {
+				if options.direct_dns {
+					resolver::resolve_direct(s).left_stream()
+				} else {
+					resolver::resolve(s.into()).right_stream()
+				}.right_stream()
+			}
 		};
 		pin_utils::pin_mut!(resolved);
 		let mut resolved: Pin<_> = resolved;
@@ -1696,6 +1703,7 @@ impl ConnectedConnection {
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
 	address: ServerAddress,
+	direct_dns: bool,
 	local_address: Option<SocketAddr>,
 	identity: Option<Identity>,
 	server: Option<UidBuf>,
@@ -1718,6 +1726,12 @@ pub struct ConnectOptions {
 }
 
 impl ConnectOptions {
+	/// Resolve the host using the OS resolver, with port 9987 unless explicitly supplied.
+	pub fn direct_dns(mut self) -> Self {
+		self.direct_dns = true;
+		self
+	}
+
 	/// Start creating the configuration of a new connection.
 	///
 	/// # Arguments

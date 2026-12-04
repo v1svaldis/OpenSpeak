@@ -3,6 +3,7 @@ package com.v1svaldis.openspeak.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -44,6 +46,14 @@ class MainActivity : ComponentActivity() {
             AppTheme {
                 Surface(color = Ds.Rail) {
                     val state by TsSession.state.collectAsStateWithLifecycle()
+                    val connected = state == ConnState.Connected
+                    LaunchedEffect(connected) {
+                        volumeControlStream = if (connected) {
+                            AudioManager.STREAM_VOICE_CALL
+                        } else {
+                            AudioManager.USE_DEFAULT_STREAM_TYPE
+                        }
+                    }
                     when (val s = state) {
                         ConnState.Connected -> ServerScreen()
                         is ConnState.Connecting -> ConnectingScreen(s.step)
@@ -68,10 +78,11 @@ class MainActivity : ComponentActivity() {
         val uri: Uri = intent?.data ?: return
         if (uri.scheme != "ts3server" && uri.scheme != "teamspeak") return
         val host = uri.host ?: return
-        val port = uri.getQueryParameter("port")
+        val port = uri.getQueryParameter("port") ?: uri.port.takeIf { it != -1 }?.toString()
+        val hostWithBrackets = if (':' in host && !host.startsWith('[')) "[$host]" else host
         linkBookmark.value = Bookmark(
             id = 0,
-            address = if (port != null) "$host:$port" else host,
+            address = if (port != null) "$hostWithBrackets:$port" else host,
             nickname = uri.getQueryParameter("nickname").orEmpty(),
             serverPassword = uri.getQueryParameter("password").orEmpty(),
             defaultChannel = uri.getQueryParameter("channel").orEmpty(),

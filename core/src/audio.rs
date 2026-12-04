@@ -11,11 +11,12 @@ use audiopus::coder::{Encoder, GenericCtl};
 use audiopus::{Application, Bitrate, Channels, SampleRate, Signal};
 use ndk::audio::{
     AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat, AudioInputPreset,
-    AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage,
+    AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioStreamState,
+    AudioUsage,
 };
 use tracing::{info, warn};
 
-use crate::shared::{AudioShared, OutFrame, MODE_CONTINUOUS, MODE_PUSH_TO_TALK, MODE_VOICE_ACTIVATION};
+use crate::shared::{speaker_sample, AudioShared, OutFrame, MODE_CONTINUOUS, MODE_PUSH_TO_TALK, MODE_VOICE_ACTIVATION};
 
 const RATE: i32 = 48_000;
 /// 20 ms at 48 kHz, the frame size TeamSpeak's Opus codecs use.
@@ -41,8 +42,8 @@ impl Drop for AudioIo {
 }
 
 impl AudioIo {
-    pub fn start(shared: Arc<AudioShared>) -> Result<Self> {
-        let output = open_output(shared.clone()).context("AAudio output")?;
+    pub fn start(shared: Arc<AudioShared>, output_device: i32, speakerphone: bool) -> Result<Self> {
+        let output = open_output(shared.clone(), output_device, speakerphone).context("AAudio output")?;
         let input = open_input(shared).context("AAudio input")?;
         output.request_start().context("start output")?;
         input.request_start().context("start input")?;
@@ -50,16 +51,24 @@ impl AudioIo {
             input_rate = input.sample_rate(),
             output_rate = output.sample_rate(),
             input_burst = input.frames_per_burst(),
+            requested_output = output_device,
+            actual_output = output.device_id(),
             "voice streams started"
         );
         Ok(Self { input, output })
     }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.input.state() == AudioStreamState::Disconnected
+            || self.output.state() == AudioStreamState::Disconnected
+    }
 }
 
-fn open_output(shared: Arc<AudioShared>) -> Result<AudioStream> {
+fn open_output(shared: Arc<AudioShared>, device_id: i32, speakerphone: bool) -> Result<AudioStream> {
     let mut talkers: Vec<u16> = Vec::with_capacity(8);
     let stream = AudioStreamBuilder::new()?
         .direction(AudioDirection::Output)
+        .device_id(device_id)
         .format(AudioFormat::PCM_Float)
         .channel_count(2)
         .sample_rate(RATE)
@@ -85,8 +94,13 @@ fn open_output(shared: Arc<AudioShared>) -> Result<AudioStream> {
                 buf.fill(0.0);
             } else {
                 let gain = shared.gain_percent.load(Ordering::Relaxed) as f32 / 100.0;
-                for s in buf.iter_mut() {
-                    *s = (*s * gain).clamp(-1.0, 1.0);
+                for sample in buf.iter_mut() {
+                    let adjusted = *sample * gain;
+                    *sample = if speakerphone {
+                        speaker_sample(adjusted)
+                    } else {
+                        adjusted.clamp(-1.0, 1.0)
+                    };
                 }
             }
             AudioCallbackResult::Continue

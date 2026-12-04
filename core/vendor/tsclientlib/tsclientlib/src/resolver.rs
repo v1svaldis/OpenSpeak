@@ -66,6 +66,21 @@ enum ParseIpResult<'a> {
 	Other(&'a str, Option<u16>),
 }
 
+/// Resolves ordinary hostnames and IP addresses through the OS, using the given port or 9987.
+pub fn resolve_direct(address: &str) -> impl Stream<Item = Result<SocketAddr>> + '_ {
+	stream::once(async move {
+		let addresses = match parse_ip(address)? {
+			ParseIpResult::Addr(addr) => vec![addr],
+			ParseIpResult::Other(host, port) => net::lookup_host((host, port.unwrap_or(DEFAULT_PORT)))
+				.await
+				.map_err(Error::ResolveHost)?
+				.collect(),
+		};
+		Ok(stream::iter(addresses.into_iter().map(Ok)))
+	})
+	.try_flatten()
+}
+
 /// Beware that this may be slow because it tries all available methods.
 ///
 /// The following methods are tried:

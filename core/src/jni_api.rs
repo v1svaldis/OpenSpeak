@@ -75,6 +75,15 @@ pub extern "system" fn Java_com_v1svaldis_openspeak_core_NativeCore_nativeDiscon
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_v1svaldis_openspeak_core_NativeCore_nativeSetAudioOutput(
+    _env: JNIEnv, _class: JClass, device_id: jint, speakerphone: jboolean,
+) {
+    if let Some(c) = core() {
+        c.send(Cmd::SetAudioOutput { device_id, speakerphone: speakerphone != 0 });
+    }
+}
+
 /// `args` is a JSON array of `[key, value]` pairs (order matters to some commands).
 #[no_mangle]
 pub extern "system" fn Java_com_v1svaldis_openspeak_core_NativeCore_nativeCommand(
